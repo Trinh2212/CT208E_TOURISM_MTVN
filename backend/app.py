@@ -28,6 +28,8 @@ def create_app(settings=None, *, database=None, search_service=None):
     app.extensions["search"] = (
         search_service if search_service is not None else SearchService(app.config["SETTINGS"])
     )
+    if search_service is None:
+        app.extensions["search"].warmup_async()
     atexit.register(connection.close)
     app.register_blueprint(api)
 

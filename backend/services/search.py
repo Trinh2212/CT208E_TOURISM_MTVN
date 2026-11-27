@@ -14,7 +14,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 import unicodedata
 import warnings
 
@@ -25,7 +25,7 @@ from backend.config import Settings
 from backend.services.tourism import PLACE_FIELDS, TourismService, image_url
 
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
-ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "GIF"}
+ALLOWED_IMAGE_FORMATS = {"JPEG", "MPO", "PNG", "WEBP", "GIF"}
 PHOBERT_MODEL_NAME = "vinai/phobert-base"
 VIT_MODEL_NAME = "google/vit-base-patch16-224"
 EPSILON = 1e-8
@@ -86,7 +86,7 @@ def load_query_image(file_storage) -> Image.Image:
     """
     Kiểm tra bảo mật và giải mã file ảnh truy vấn từ multipart/form-data:
     - Dung lượng > 0 và <= 10 MB.
-    - Định dạng thực tế phải thuộc JPEG, PNG, WEBP, GIF.
+    - Định dạng thực tế phải thuộc JPEG (kể cả MPO), PNG, WEBP, GIF.
     - Chuyển kênh màu sang RGB.
     Ném BadRequest (HTTP 400) nếu ảnh không hợp lệ.
     """
@@ -235,12 +235,19 @@ class SearchService:
                 segmenter = _get_or_init_segmenter(self.settings.vncorenlp_dir)
 
                 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-                phobert_tokenizer = AutoTokenizer.from_pretrained(PHOBERT_MODEL_NAME)
-                phobert_model = AutoModel.from_pretrained(PHOBERT_MODEL_NAME).to(device)
+
+                def _load_pretrained(loader, model_name):
+                    try:
+                        return loader.from_pretrained(model_name, local_files_only=True)
+                    except OSError:
+                        return loader.from_pretrained(model_name)
+
+                phobert_tokenizer = _load_pretrained(AutoTokenizer, PHOBERT_MODEL_NAME)
+                phobert_model = _load_pretrained(AutoModel, PHOBERT_MODEL_NAME).to(device)
                 phobert_model.eval()
 
-                vit_processor = ViTImageProcessor.from_pretrained(VIT_MODEL_NAME)
-                vit_model = ViTModel.from_pretrained(VIT_MODEL_NAME).to(device)
+                vit_processor = _load_pretrained(ViTImageProcessor, VIT_MODEL_NAME)
+                vit_model = _load_pretrained(ViTModel, VIT_MODEL_NAME).to(device)
                 vit_model.eval()
 
                 self._device = device
@@ -255,6 +262,11 @@ class SearchService:
                 self._desc_mapping = desc_mapping
                 self._pair_mapping = pair_mapping
                 self._loaded = True
+
+    def warmup_async(self):
+        """Khởi chạy luồng chạy ngầm để nạp sẵn mô hình và chỉ mục FAISS ngay khi bật server."""
+        if not self._loaded:
+            Thread(target=self._ensure_loaded, name="search-warmup", daemon=True).start()
 
     def segment_vietnamese(self, text: str) -> str:
         """Chuẩn hóa NFC, tách từ bằng VnCoreNLP (thread-safe) và nối thành 1 chuỗi duy nhất."""
