@@ -6,13 +6,20 @@ import {
   validateImageFiles,
 } from "../../services/imageValidation";
 export default function SearchBar() {
-  const { text, setText, image, setImage, submitSearch, status, isSearchMode } = useSearch();
+  const { text, setText, image, setImage, submitSearch, status, isSearchMode, results, submittedText } = useSearch();
   const input = useRef(null);
   const imagePreview = useRef(null);
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
   const canSearch = Boolean(text.trim()) || Boolean(image);
   const searching = isSearchMode && status === "loading";
+  const fuzzyMatchedName =
+    status === "ready" &&
+    results.length === 1 &&
+    results[0].matchedEvidence?.type === "name" &&
+    results[0].matchedEvidence?.matchType === "fuzzy"
+      ? results[0].matchedEvidence.matchedName
+      : null;
   async function selectImage(event) {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
@@ -127,6 +134,12 @@ export default function SearchBar() {
           </p>
         )}
       </form>
+      {fuzzyMatchedName && submittedText && (
+        <p className="fuzzy-notice">
+          Hiển thị kết quả cho <strong>&ldquo;{fuzzyMatchedName}&rdquo;</strong> thay cho{" "}
+          <strong>&ldquo;{submittedText}&rdquo;</strong>
+        </p>
+      )}
       {image && (
         <dialog
           ref={imagePreview}

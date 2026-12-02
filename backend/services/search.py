@@ -1,10 +1,14 @@
 """
 Tầng nghiệp vụ Tìm kiếm Đa phương thức (Multimodal Search Service):
-- Khởi tạo lười (Lazy Singleton) các mô hình VnCoreNLP, PhoBERT, ViT và chỉ mục FAISS.
-- Hỗ trợ 3 chế độ truy vấn:
-  1. Chỉ Văn bản (text): PhoBERT trên Kho 1 (268 đoạn mô tả description_parts).
-  2. Chỉ Hình ảnh (image): ViT trên Kho 2 (866 vector ảnh).
-  3. Đa phương thức (multimodal): Pair-level Late Fusion (0.5 - 0.5) kèm chuẩn hóa Min-Max
+- Khởi tạo lười (Lazy Singleton) các mô hình VnCoreNLP, PhoBERT, ViT và chỉ mục FAISS
+  (có thể nạp ngầm sẵn khi khởi động server qua warmup_async).
+- Hỗ trợ 4 chế độ truy vấn:
+  1. Theo tên địa điểm (name): ưu tiên kiểm tra trước ở luồng chỉ văn bản bằng Exact/Fuzzy
+     Matching (RapidFuzz) trực tiếp trên MongoDB (name & other_names), không chờ nạp và
+     không gọi suy luận các mô hình AI khi đã khớp tên.
+  2. Chỉ Văn bản (text): PhoBERT trên Kho 1 (268 đoạn mô tả description_parts).
+  3. Chỉ Hình ảnh (image): ViT trên Kho 2 (866 vector ảnh).
+  4. Đa phương thức (multimodal): Pair-level Late Fusion (0.5 - 0.5) kèm chuẩn hóa Min-Max
      trên 866 cặp ảnh - chú thích ở Kho 2.
 - Gom điểm theo place_id bằng toán tử MAX, kết hợp bộ lọc hành chính / loại hình du lịch
   từ MongoDB qua TourismService và trả về Top-K địa điểm kèm matched_evidence.
@@ -14,11 +18,13 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 from threading import Lock, Thread
 import unicodedata
 import warnings
 
 from PIL import Image, UnidentifiedImageError
+from rapidfuzz import fuzz
 from werkzeug.exceptions import BadRequest, NotFound
 
 from backend.config import Settings
@@ -30,6 +36,7 @@ PHOBERT_MODEL_NAME = "vinai/phobert-base"
 VIT_MODEL_NAME = "google/vit-base-patch16-224"
 EPSILON = 1e-8
 DEFAULT_TOP_K = 3
+NAME_FUZZY_THRESHOLD = 85.0
 
 _ENGINE_LOCK = Lock()
 _SHARED_SEGMENTER = None
@@ -43,6 +50,18 @@ def preprocess_text(text: str) -> str:
         return ""
     normalized = unicodedata.normalize("NFC", str(text))
     return " ".join(normalized.strip().split())
+
+
+def normalize_place_name(text: str) -> str:
+    """Chuẩn hóa tên địa điểm để so khớp: NFC, chữ thường, đ -> d, bỏ dấu tiếng Việt và dấu câu."""
+    if not text:
+        return ""
+    normalized = unicodedata.normalize("NFC", str(text)).strip().lower().replace("đ", "d")
+    without_accents = "".join(
+        ch for ch in unicodedata.normalize("NFD", normalized) if unicodedata.category(ch) != "Mn"
+    )
+    cleaned = re.sub(r"[^\w\s]", " ", without_accents)
+    return " ".join(cleaned.split())
 
 
 def min_max_normalize(scores, eps: float = EPSILON):
@@ -340,6 +359,62 @@ class SearchService:
             query["tourism_type_ids"] = tourism_type_id
         return {doc["_id"] for doc in database.places.find(query, {"_id": 1})}
 
+    def _match_place_by_name(self, database, query_text: str, *, allowed_place_ids=None):
+        """
+        Tìm kiếm theo tên địa điểm trên MongoDB (name + other_names):
+        - Bước 1: Chuẩn hóa chuỗi truy vấn.
+        - Bước 2: Exact Matching trọn chuỗi.
+        - Bước 3: Fuzzy Matching bằng RapidFuzz (fuzz.ratio >= NAME_FUZZY_THRESHOLD).
+        Trả về (matched: bool, match_info: dict | None).
+        Nếu matched=True và match_info=None nghĩa là địa điểm khớp bị loại bởi bộ lọc.
+        """
+        normalized_query = normalize_place_name(query_text)
+        if not normalized_query:
+            return False, None
+
+        docs = sorted(
+            database.places.find({}, {"_id": 1, "name": 1, "other_names": 1}),
+            key=lambda doc: doc["_id"],
+        )
+
+        candidates = []
+        for doc in docs:
+            pid = doc["_id"]
+            raw_names = [doc.get("name", ""), *(doc.get("other_names") or [])]
+            for raw_name in raw_names:
+                norm_name = normalize_place_name(raw_name)
+                if not norm_name:
+                    continue
+                if norm_name == normalized_query:
+                    if allowed_place_ids is not None and pid not in allowed_place_ids:
+                        return True, None
+                    return True, {
+                        "place_id": pid,
+                        "matched_name": str(raw_name).strip(),
+                        "match_type": "exact",
+                    }
+                candidates.append((pid, str(raw_name).strip(), norm_name))
+
+        best_match = None
+        best_score = -1.0
+        for pid, raw_name, norm_name in candidates:
+            score = float(fuzz.ratio(normalized_query, norm_name))
+            if score > best_score:
+                best_score = score
+                best_match = (pid, raw_name)
+
+        if best_match is not None and best_score >= NAME_FUZZY_THRESHOLD:
+            pid, raw_name = best_match
+            if allowed_place_ids is not None and pid not in allowed_place_ids:
+                return True, None
+            return True, {
+                "place_id": pid,
+                "matched_name": raw_name,
+                "match_type": "fuzzy",
+            }
+
+        return False, None
+
     def search(
         self,
         database,
@@ -351,8 +426,9 @@ class SearchService:
         top_k: int = DEFAULT_TOP_K,
     ) -> dict:
         """
-        Thực thi tìm kiếm đa phương thức trên FAISS, kết hợp lọc từ MongoDB
-        và chuẩn hóa kết quả qua TourismService.
+        Thực thi tìm kiếm địa điểm (ưu tiên khớp tên trên MongoDB cho truy vấn chỉ văn bản,
+        nếu không khớp chuyển sang tìm kiếm đa phương thức trên FAISS), kết hợp lọc từ
+        MongoDB và chuẩn hóa kết quả qua TourismService.
         """
         import numpy as np
 
@@ -371,6 +447,43 @@ class SearchService:
             province_id=province_id,
             tourism_type_id=tourism_type_id,
         )
+
+        if has_text and not has_image:
+            matched, match_info = self._match_place_by_name(
+                database,
+                clean_text,
+                allowed_place_ids=allowed_ids,
+            )
+            if matched:
+                if match_info is None:
+                    return {
+                        "mode": "name",
+                        "top_k": top_k,
+                        "total": 0,
+                        "items": [],
+                    }
+                doc = database.places.find_one({"_id": match_info["place_id"]}, PLACE_FIELDS)
+                if doc is None:
+                    return {
+                        "mode": "name",
+                        "top_k": top_k,
+                        "total": 0,
+                        "items": [],
+                    }
+                item = dict(tourism_service._place_item(doc, catalogs))
+                item["rank"] = 1
+                item["score"] = None
+                item["matched_evidence"] = {
+                    "type": "name",
+                    "match_type": match_info["match_type"],
+                    "matched_name": match_info["matched_name"],
+                }
+                return {
+                    "mode": "name",
+                    "top_k": top_k,
+                    "total": 1,
+                    "items": [item],
+                }
 
         self._ensure_loaded()
 
@@ -444,4 +557,3 @@ class SearchService:
             "total": len(items),
             "items": items,
         }
-

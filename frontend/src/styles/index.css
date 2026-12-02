@@ -731,6 +731,19 @@ img {
   font-size: 12px;
   font-weight: 600;
 }
+.match-name {
+  background: #e9f8ef;
+  color: #157347;
+}
+.fuzzy-notice {
+  margin: 6px 0 2px 2px;
+  color: #475569;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.fuzzy-notice strong {
+  color: #0f172a;
+}
 .snippet-toggle {
   display: inline-flex;
   align-items: center;

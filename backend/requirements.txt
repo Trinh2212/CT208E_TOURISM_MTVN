@@ -8,3 +8,4 @@ faiss-cpu>=1.10,<2
 torch>=2.5,<3
 transformers>=4.40,<6
 py_vncorenlp>=0.1.4
+rapidfuzz>=3.0,<4

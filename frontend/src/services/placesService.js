@@ -59,6 +59,8 @@ function matchedEvidenceFromApi(evidence, name) {
   if (!evidence) return null;
   return {
     type: evidence.type,
+    matchType: evidence.match_type ?? null,
+    matchedName: evidence.matched_name ?? null,
     descId: evidence.desc_id ?? null,
     snippet: evidence.snippet ?? null,
     image: evidence.image ? imageFromApi(evidence.image, evidence.snippet || name) : null,

@@ -11,6 +11,7 @@ export default function PlaceCard({
 }) {
   const navigate = useNavigate();
   const [showSnippet, setShowSnippet] = useState(false);
+  const isNameMatch = place.matchedEvidence?.type === "name";
   const hasScore = typeof place.score === "number";
   const snippet = place.matchedEvidence?.snippet;
   const thumbnail = place.matchedEvidence?.image ?? place.coverImage;
@@ -43,7 +44,18 @@ export default function PlaceCard({
           {place.province}
         </div>
         <div className="card-bottom">
-          {hasScore ? (
+          {isNameMatch ? (
+            <span
+              className="match-score match-name"
+              title={
+                place.matchedEvidence?.matchedName
+                  ? `Khớp tên: ${place.matchedEvidence.matchedName}`
+                  : "Khớp tên địa điểm"
+              }
+            >
+              Khớp tên
+            </span>
+          ) : hasScore ? (
             <span className="score-group">
               <span className="match-score">Score: {place.score.toFixed(4)}</span>
               {snippet && (

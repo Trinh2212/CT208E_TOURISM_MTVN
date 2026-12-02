@@ -15,7 +15,7 @@ Mô-đun định nghĩa các API Endpoints
 /api/places: lấy danh sách địa điểm
 /api/places/<place_id> : lấy chi tiết một địa điểm
 /api/images/<image_id> : trả về file ảnh gốc thông qua send_file
-/api/search : tìm kiếm đa phương thức (text, image, multimodal) trả về Top-K địa điểm
+/api/search : tìm kiếm địa điểm (name, text, image, multimodal) trả về danh sách địa điểm phù hợp
 """
 import re
 

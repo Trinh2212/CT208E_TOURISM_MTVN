@@ -132,6 +132,7 @@ export function SearchProvider({ children }) {
     <SearchContext.Provider value={{
       text, setText, image, setImage,
       isSearchMode: Boolean(activeQuery),
+      submittedText: activeQuery?.text ?? "",
       submitSearch, exploreAll,
       filters, updateFilter, clearFilters,
       results, status, error, selectedId, setSelectedId, viewport, listScroll,
